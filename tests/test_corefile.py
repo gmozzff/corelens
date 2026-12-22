@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from corelens.corefile import CoreLensError, analyze_core
+from helpers import make_elf32_be_core, make_elf64_core, make_note, make_nt_file_descriptor
+
+
+class AnalyzeCoreTests(unittest.TestCase):
+    def analyze_bytes(self, content: bytes):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.core"
+            path.write_bytes(content)
+            return analyze_core(path)
+
+    def test_reads_elf64_load_segments_and_nt_file_mappings(self):
+        report = self.analyze_bytes(make_elf64_core())
+
+        self.assertEqual(report.elf_class, "ELF64")
+        self.assertEqual(report.endianness, "little-endian")
+        self.assertEqual(report.machine, "x86-64")
+        self.assertEqual(report.entry_point, 0x401000)
+        self.assertEqual(len(report.load_segments), 1)
+        self.assertEqual(report.load_segments[0].virtual_address, 0x400000)
+        self.assertEqual(report.load_segments[0].flags, "RX")
+        self.assertEqual(len(report.file_mappings), 1)
+        self.assertEqual(report.file_mappings[0].path, "/tmp/demo")
+        self.assertEqual(report.file_mappings[0].file_offset, 2 * 4096)
+        self.assertEqual(report.warnings, ())
+
+    def test_reads_big_endian_elf32_core(self):
+        report = self.analyze_bytes(make_elf32_be_core())
+
+        self.assertEqual(report.elf_class, "ELF32")
+        self.assertEqual(report.endianness, "big-endian")
+        self.assertEqual(report.machine, "ARM")
+        self.assertIn("no PT_LOAD", report.warnings[0])
+
+    def test_rejects_non_elf_and_truncated_headers(self):
+        with self.assertRaisesRegex(CoreLensError, "not an ELF"):
+            self.analyze_bytes(b"not an ELF file!!")
+        with self.assertRaisesRegex(CoreLensError, "extends past end"):
+            self.analyze_bytes(b"\x7fELF")
+
+    def test_rejects_non_core_elf(self):
+        content = bytearray(make_elf64_core())
+        content[16:18] = (2).to_bytes(2, "little")
+        with self.assertRaisesRegex(CoreLensError, "expected ET_CORE"):
+            self.analyze_bytes(bytes(content))
+
+    def test_rejects_truncated_note_record(self):
+        malformed_note = (100).to_bytes(4, "little") + (0).to_bytes(4, "little") + (5).to_bytes(4, "little")
+        with self.assertRaisesRegex(CoreLensError, "ELF note extends"):
+            self.analyze_bytes(make_elf64_core(note_data=malformed_note, include_load=False))
+
+    def test_rejects_truncated_nt_file_mapping_table(self):
+        short_descriptor = make_nt_file_descriptor()[:20]
+        note = make_note(b"CORE", 0x46494C45, short_descriptor)
+        with self.assertRaisesRegex(CoreLensError, "NT_FILE mapping table is truncated"):
+            self.analyze_bytes(make_elf64_core(note_data=note, include_load=False))
+
+    def test_rejects_pt_load_outside_file(self):
+        content = bytearray(make_elf64_core())
+        # Second program header file size is the sixth 64-bit value after type/flags.
+        second_header = 64 + 56
+        content[second_header + 32:second_header + 40] = (1000).to_bytes(8, "little")
+        with self.assertRaisesRegex(CoreLensError, "PT_LOAD segment 1 extends"):
+            self.analyze_bytes(bytes(content))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a parsing or command-line problem
+title: "bug: "
+labels: [bug]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior without attaching a real core dump.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Include the command and, if possible, a synthetic input generator.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: corelens and Python version
+      placeholder: "corelens 0.1.0, Python 3.12"
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Remove secrets and personal data from all output.
