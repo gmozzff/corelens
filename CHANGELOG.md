@@ -1,13 +1,12 @@
 # Changelog
 
-All notable changes to this project are documented here.
+## v0.2.0 (2026-12-23)
 
-## [Unreleased]
+- Added NT_PRPSINFO, NT_PRSTATUS (PID, crash signal, x86-64/AArch64 registers), and NT_AUXV decoding.
+- Added readable ELF note type names across text, JSON, and Markdown reports.
+- Added --stack-words bounded stack preview with NT_FILE mapping annotations.
+- Added --diff core dump comparison across text, JSON, and Markdown.
 
-### Added
+## v0.1.0
 
-- Initial static ELF core dump inspection for ELF32 and ELF64 files.
-- Program header and `PT_LOAD` segment summaries.
-- ELF note inventory and Linux `NT_FILE` mapping parsing.
-- Human-readable, JSON, and Markdown output formats.
-- Standard-library unit and command-line integration tests.
+- Initial release.
