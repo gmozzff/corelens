@@ -13,7 +13,9 @@ from .models import (
     FileMapping,
     LoadSegment,
     NoteSummary,
+    CoreDiff,
     ProcessInfo,
+    StackWord,
     ThreadContext,
 )
 
@@ -38,6 +40,7 @@ MAX_TOTAL_NOTE_SIZE = 256 * 1024 * 1024
 MAX_NOTE_COUNT = 100_000
 MAX_FILE_MAPPINGS = 100_000
 MAX_AUXV_ENTRIES = 1024
+MAX_STACK_WORDS = 64
 
 MACHINE_NAMES = {
     3: "x86",
@@ -268,7 +271,79 @@ def _parse_auxv(descriptor: bytes, word_size: int, endian: str) -> tuple[AuxvEnt
     return tuple(entries)
 
 
-def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
+def _find_mapping_label(address: int, mappings: tuple[FileMapping, ...]) -> str:
+    for mapping in mappings:
+        if mapping.start <= address < mapping.end:
+            return f"{mapping.path}+0x{address - mapping.start:x}"
+    return ""
+
+
+def _read_stack_preview(
+    stream: BinaryIO,
+    file_size: int,
+    sp: int,
+    word_size: int,
+    endian: str,
+    segments: list[LoadSegment],
+    mappings: tuple[FileMapping, ...],
+    stack_words: int,
+) -> tuple[StackWord, ...]:
+    if stack_words <= 0:
+        return ()
+    if stack_words > MAX_STACK_WORDS:
+        raise CoreLensError(f"stack_words exceeds the limit of {MAX_STACK_WORDS}")
+    word_code = "I" if word_size == 4 else "Q"
+    word_struct = struct.Struct(endian + word_code)
+    target_seg = None
+    for seg in segments:
+        if seg.virtual_address <= sp < seg.virtual_address + seg.file_size:
+            target_seg = seg
+            break
+    if target_seg is None:
+        return ()
+    rel_offset = sp - target_seg.virtual_address
+    available = target_seg.file_size - rel_offset
+    count = min(stack_words, available // word_size)
+    if count <= 0:
+        return ()
+    raw = _checked_read(stream, target_seg.file_offset + rel_offset, count * word_size, file_size, "stack preview")
+    words: list[StackWord] = []
+    for index in range(count):
+        addr = sp + index * word_size
+        val = word_struct.unpack_from(raw, index * word_size)[0]
+        words.append(StackWord(address=addr, value=val, mapping=_find_mapping_label(val, mappings)))
+    return tuple(words)
+
+
+def compare_cores(left: CoreReport, right: CoreReport) -> CoreDiff:
+    """Compare two analyzed core dumps for mapping and crash context changes."""
+
+    left_paths = {m.path for m in left.file_mappings}
+    right_paths = {m.path for m in right.file_mappings}
+    left_thread = left.threads[0] if left.threads else None
+    right_thread = right.threads[0] if right.threads else None
+    left_sig = left_thread.signal_name if left_thread else "NONE"
+    right_sig = right_thread.signal_name if right_thread else "NONE"
+    left_regs = left_thread.registers if left_thread else {}
+    right_regs = right_thread.registers if right_thread else {}
+    deltas: dict[str, tuple[int | None, int | None]] = {}
+    for reg in sorted(set(left_regs) | set(right_regs)):
+        lv = left_regs.get(reg)
+        rv = right_regs.get(reg)
+        if lv != rv:
+            deltas[reg] = (lv, rv)
+    return CoreDiff(
+        left_path=left.path,
+        right_path=right.path,
+        added_mappings=tuple(sorted(right_paths - left_paths)),
+        removed_mappings=tuple(sorted(left_paths - right_paths)),
+        left_signal=left_sig,
+        right_signal=right_sig,
+        register_deltas=deltas,
+    )
+
+
+def analyze_core(path: str | os.PathLike[str], stack_words: int = 0) -> CoreReport:
     """Read ELF metadata and Linux file mappings without loading core memory."""
 
     source = Path(path)
@@ -399,6 +474,15 @@ def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
         if not notes:
             warnings.append("no ELF notes were found")
 
+        stack_preview: tuple[StackWord, ...] = ()
+        if stack_words > 0 and threads:
+            primary_regs = threads[0].registers
+            sp = primary_regs.get("rsp") if "rsp" in primary_regs else primary_regs.get("sp")
+            if sp is not None:
+                stack_preview = _read_stack_preview(
+                    stream, file_size, sp, word_size, endian, load_segments, tuple(file_mappings), stack_words
+                )
+
         machine = MACHINE_NAMES.get(machine_id, f"unknown ({machine_id})")
         return CoreReport(
             path=str(source),
@@ -415,4 +499,5 @@ def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
             process_info=process_info,
             threads=tuple(threads),
             auxv=tuple(auxv),
+            stack_preview=stack_preview,
         )

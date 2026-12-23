@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from .models import CoreReport
+from .models import CoreDiff, CoreReport
 
 
 def render_text(report: CoreReport) -> str:
@@ -32,6 +32,11 @@ def render_text(report: CoreReport) -> str:
             if thread.registers:
                 reg_pairs = " ".join(f"{name}=0x{value:x}" for name, value in thread.registers.items())
                 lines.append(f"    {reg_pairs}")
+    if report.stack_preview:
+        lines.extend(["", "[Stack preview]"])
+        for word in report.stack_preview:
+            suffix = f"  -> {word.mapping}" if word.mapping else ""
+            lines.append(f"  0x{word.address:016x}: 0x{word.value:016x}{suffix}")
     if report.auxv:
         lines.extend(["", "[Auxiliary vector]"])
         for entry in report.auxv:
@@ -102,6 +107,17 @@ def render_markdown(report: CoreReport) -> str:
         for index, thread in enumerate(report.threads):
             regs = ", ".join(f"`{k}=0x{v:x}`" for k, v in thread.registers.items()) or "-"
             lines.append(f"| {index} | {thread.pid} | `{thread.signal_name}` ({thread.signal}) | {regs} |")
+    if report.stack_preview:
+        lines.extend([
+            "",
+            "## Stack preview",
+            "",
+            "| Address | Value | Mapping |",
+            "| ---: | ---: | --- |",
+        ])
+        for word in report.stack_preview:
+            mapped = f"`{word.mapping}`" if word.mapping else "-"
+            lines.append(f"| `0x{word.address:x}` | `0x{word.value:x}` | {mapped} |")
     if report.auxv:
         lines.extend([
             "",
@@ -150,4 +166,49 @@ def render_markdown(report: CoreReport) -> str:
     if report.warnings:
         lines.extend(["", "## Warnings", ""])
         lines.extend(f"- {warning}" for warning in report.warnings)
+    return "\n".join(lines) + "\n"
+
+
+def render_diff_text(diff: CoreDiff) -> str:
+    lines = [
+        f"corelens diff :: {diff.left_path} vs {diff.right_path}",
+        f"  Signal             : {diff.left_signal} -> {diff.right_signal}",
+        f"  Added mappings     : {len(diff.added_mappings)}",
+    ]
+    lines.extend(f"    + {path}" for path in diff.added_mappings)
+    lines.append(f"  Removed mappings   : {len(diff.removed_mappings)}")
+    lines.extend(f"    - {path}" for path in diff.removed_mappings)
+    if diff.register_deltas:
+        lines.extend(["", "[Register changes]"])
+        for reg, (lv, rv) in diff.register_deltas.items():
+            l_str = f"0x{lv:x}" if lv is not None else "n/a"
+            r_str = f"0x{rv:x}" if rv is not None else "n/a"
+            lines.append(f"  {reg:<6} {l_str} -> {r_str}")
+    return "\n".join(lines) + "\n"
+
+
+def render_diff_json(diff: CoreDiff) -> str:
+    return json.dumps(diff.to_dict(), indent=2, ensure_ascii=True) + "\n"
+
+
+def render_diff_markdown(diff: CoreDiff) -> str:
+    lines = [
+        f"# Core dump diff: `{diff.left_path}` vs `{diff.right_path}`",
+        "",
+        f"- **Signal**: `{diff.left_signal}` -> `{diff.right_signal}`",
+        f"- **Added mappings**: {len(diff.added_mappings)}",
+        f"- **Removed mappings**: {len(diff.removed_mappings)}",
+    ]
+    if diff.added_mappings:
+        lines.extend(["", "## Added mappings", ""])
+        lines.extend(f"- `{p}`" for p in diff.added_mappings)
+    if diff.removed_mappings:
+        lines.extend(["", "## Removed mappings", ""])
+        lines.extend(f"- `{p}`" for p in diff.removed_mappings)
+    if diff.register_deltas:
+        lines.extend(["", "## Register changes", "", "| Register | Left | Right |", "| --- | ---: | ---: |"])
+        for reg, (lv, rv) in diff.register_deltas.items():
+            l_str = f"`0x{lv:x}`" if lv is not None else "-"
+            r_str = f"`0x{rv:x}`" if rv is not None else "-"
+            lines.append(f"| `{reg}` | {l_str} | {r_str} |")
     return "\n".join(lines) + "\n"

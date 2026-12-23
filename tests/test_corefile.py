@@ -95,6 +95,41 @@ class AnalyzeCoreTests(unittest.TestCase):
         self.assertEqual(auxv_map["AT_ENTRY"], 0x401000)
         self.assertEqual(auxv_map["AT_BASE"], 0x7F0000000000)
 
+    def test_stack_preview_and_core_diff(self):
+        import struct
+        from corelens.corefile import compare_cores
+        from helpers import make_x86_64_prstatus_descriptor
+
+        sp = 0x400000
+        notes_a = (
+            make_note(b"CORE", 1, make_x86_64_prstatus_descriptor(pid=100, sig=11, rip=0x401111, rsp=sp))
+            + make_note(b"CORE", 0x46494C45, make_nt_file_descriptor())
+        )
+        notes_b = make_note(b"CORE", 1, make_x86_64_prstatus_descriptor(pid=101, sig=6, rip=0x402222, rsp=sp))
+        core_a = bytearray(make_elf64_core(note_data=notes_a))
+        stack_bytes = struct.pack("<QQ", 0x400123, 0x1122334455667788)
+        core_a[-3:] = stack_bytes
+        struct.pack_into("<Q", core_a, 64 + 56 + 32, len(stack_bytes))
+
+        with tempfile.TemporaryDirectory() as directory:
+            pa = Path(directory) / "a.core"
+            pb = Path(directory) / "b.core"
+            pa.write_bytes(bytes(core_a))
+            pb.write_bytes(make_elf64_core(note_data=notes_b))
+            rep_a = analyze_core(pa, stack_words=2)
+            rep_b = analyze_core(pb)
+
+        self.assertEqual(len(rep_a.stack_preview), 2)
+        self.assertEqual(rep_a.stack_preview[0].value, 0x400123)
+        self.assertEqual(rep_a.stack_preview[0].mapping, "/tmp/demo+0x123")
+        self.assertEqual(rep_a.stack_preview[1].value, 0x1122334455667788)
+
+        diff = compare_cores(rep_a, rep_b)
+        self.assertEqual(diff.left_signal, "SIGSEGV")
+        self.assertEqual(diff.right_signal, "SIGABRT")
+        self.assertEqual(diff.removed_mappings, ("/tmp/demo",))
+        self.assertEqual(diff.register_deltas["rip"], (0x401111, 0x402222))
+
 
 if __name__ == "__main__":
     unittest.main()
