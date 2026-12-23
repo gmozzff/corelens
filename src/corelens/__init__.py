@@ -2,7 +2,7 @@
 
 from .corefile import CoreLensError, analyze_core, compare_cores
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 __all__ = ["CoreLensError", "analyze_core", "compare_cores", "__version__"]
 
