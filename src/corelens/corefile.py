@@ -7,7 +7,15 @@ import struct
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
-from .models import CoreReport, FileMapping, LoadSegment, NoteSummary
+from .models import (
+    AuxvEntry,
+    CoreReport,
+    FileMapping,
+    LoadSegment,
+    NoteSummary,
+    ProcessInfo,
+    ThreadContext,
+)
 
 ELF_MAGIC = b"\x7fELF"
 ELFCLASS32 = 1
@@ -17,6 +25,11 @@ ELFDATA2MSB = 2
 ET_CORE = 4
 PT_LOAD = 1
 PT_NOTE = 4
+NT_PRSTATUS = 1
+NT_FPREGSET = 2
+NT_PRPSINFO = 3
+NT_AUXV = 6
+NT_SIGINFO = 0x53494749
 NT_FILE = 0x46494C45
 PN_XNUM = 0xFFFF
 MAX_PROGRAM_HEADERS = 8192
@@ -24,6 +37,7 @@ MAX_NOTE_SEGMENT_SIZE = 64 * 1024 * 1024
 MAX_TOTAL_NOTE_SIZE = 256 * 1024 * 1024
 MAX_NOTE_COUNT = 100_000
 MAX_FILE_MAPPINGS = 100_000
+MAX_AUXV_ENTRIES = 1024
 
 MACHINE_NAMES = {
     3: "x86",
@@ -35,6 +49,77 @@ MACHINE_NAMES = {
     183: "AArch64",
     243: "RISC-V",
 }
+
+NOTE_TYPE_NAMES = {
+    NT_PRSTATUS: "NT_PRSTATUS",
+    NT_FPREGSET: "NT_FPREGSET",
+    NT_PRPSINFO: "NT_PRPSINFO",
+    NT_AUXV: "NT_AUXV",
+    NT_SIGINFO: "NT_SIGINFO",
+    NT_FILE: "NT_FILE",
+}
+
+SIGNAL_NAMES = {
+    1: "SIGHUP",
+    2: "SIGINT",
+    3: "SIGQUIT",
+    4: "SIGILL",
+    5: "SIGTRAP",
+    6: "SIGABRT",
+    7: "SIGBUS",
+    8: "SIGFPE",
+    9: "SIGKILL",
+    11: "SIGSEGV",
+    13: "SIGPIPE",
+    14: "SIGALRM",
+    15: "SIGTERM",
+    31: "SIGSYS",
+}
+
+AUXV_NAMES = {
+    0: "AT_NULL",
+    3: "AT_PHDR",
+    4: "AT_PHENT",
+    5: "AT_PHNUM",
+    6: "AT_PAGESZ",
+    7: "AT_BASE",
+    8: "AT_FLAGS",
+    9: "AT_ENTRY",
+    11: "AT_UID",
+    12: "AT_EUID",
+    13: "AT_GID",
+    14: "AT_EGID",
+    15: "AT_PLATFORM",
+    16: "AT_HWCAP",
+    23: "AT_SECURE",
+    25: "AT_RANDOM",
+    31: "AT_EXECFN",
+    33: "AT_SYSINFO_EHDR",
+}
+
+X86_64_REG_OFFSETS = (
+    ("rip", 16 * 8),
+    ("rsp", 19 * 8),
+    ("rbp", 4 * 8),
+    ("rax", 10 * 8),
+    ("rdi", 14 * 8),
+    ("rsi", 13 * 8),
+    ("rdx", 12 * 8),
+    ("rcx", 11 * 8),
+    ("r8", 9 * 8),
+    ("r9", 8 * 8),
+)
+
+AARCH64_REG_OFFSETS = (
+    ("pc", 32 * 8),
+    ("sp", 31 * 8),
+    ("x30", 30 * 8),
+    ("x29", 29 * 8),
+    ("x0", 0 * 8),
+    ("x1", 1 * 8),
+    ("x2", 2 * 8),
+    ("x3", 3 * 8),
+)
 
 
 class CoreLensError(ValueError):
@@ -125,6 +210,64 @@ def _parse_file_mappings(descriptor: bytes, word_size: int, endian: str) -> tupl
     return tuple(mappings)
 
 
+def _decode_c_string(raw: bytes) -> str:
+    return raw.split(b"\0", 1)[0].decode("utf-8", errors="replace").strip()
+
+
+def _parse_prpsinfo(descriptor: bytes, word_size: int) -> ProcessInfo | None:
+    fname_offset = 40 if word_size == 8 else 28
+    psargs_offset = fname_offset + 16
+    if len(descriptor) < psargs_offset + 80:
+        return None
+    fname = _decode_c_string(descriptor[fname_offset : fname_offset + 16])
+    psargs = _decode_c_string(descriptor[psargs_offset : psargs_offset + 80])
+    if not fname and not psargs:
+        return None
+    return ProcessInfo(fname=fname, psargs=psargs)
+
+
+def _parse_prstatus(descriptor: bytes, word_size: int, endian: str, machine_id: int) -> ThreadContext | None:
+    if word_size == 8:
+        if len(descriptor) < 36:
+            return None
+        si_signo = struct.unpack_from(endian + "i", descriptor, 0)[0]
+        cursig = struct.unpack_from(endian + "H", descriptor, 12)[0]
+        pid = struct.unpack_from(endian + "i", descriptor, 32)[0]
+        reg_base = 112
+    else:
+        if len(descriptor) < 28:
+            return None
+        si_signo = struct.unpack_from(endian + "i", descriptor, 0)[0]
+        cursig = struct.unpack_from(endian + "H", descriptor, 12)[0]
+        pid = struct.unpack_from(endian + "i", descriptor, 24)[0]
+        reg_base = 72
+
+    signal_num = cursig if cursig > 0 else max(si_signo, 0)
+    signal_name = SIGNAL_NAMES.get(signal_num, f"SIG({signal_num})" if signal_num else "NONE")
+    registers: dict[str, int] = {}
+    if word_size == 8 and machine_id == 62 and len(descriptor) >= reg_base + 27 * 8:
+        for reg_name, reg_offset in X86_64_REG_OFFSETS:
+            registers[reg_name] = struct.unpack_from(endian + "Q", descriptor, reg_base + reg_offset)[0]
+    elif word_size == 8 and machine_id == 183 and len(descriptor) >= reg_base + 34 * 8:
+        for reg_name, reg_offset in AARCH64_REG_OFFSETS:
+            registers[reg_name] = struct.unpack_from(endian + "Q", descriptor, reg_base + reg_offset)[0]
+    return ThreadContext(pid=pid, signal=signal_num, signal_name=signal_name, registers=registers)
+
+
+def _parse_auxv(descriptor: bytes, word_size: int, endian: str) -> tuple[AuxvEntry, ...]:
+    word_code = "I" if word_size == 4 else "Q"
+    pair = struct.Struct(endian + word_code * 2)
+    entries: list[AuxvEntry] = []
+    for offset in range(0, len(descriptor) - (len(descriptor) % pair.size), pair.size):
+        key, value = pair.unpack_from(descriptor, offset)
+        if key == 0:
+            break
+        entries.append(AuxvEntry(key=key, name=AUXV_NAMES.get(key, f"AT_{key}"), value=value))
+        if len(entries) >= MAX_AUXV_ENTRIES:
+            break
+    return tuple(entries)
+
+
 def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
     """Read ELF metadata and Linux file mappings without loading core memory."""
 
@@ -167,12 +310,8 @@ def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
         if elf_version != 1:
             raise CoreLensError(f"unsupported ELF header version {elf_version}")
 
-        if elf_class == ELFCLASS32:
-            entry_point, program_offset = fields[3], fields[4]
-            header_size, program_entry_size, program_count = fields[7], fields[8], fields[9]
-        else:
-            entry_point, program_offset = fields[3], fields[4]
-            header_size, program_entry_size, program_count = fields[7], fields[8], fields[9]
+        entry_point, program_offset = fields[3], fields[4]
+        header_size, program_entry_size, program_count = fields[7], fields[8], fields[9]
         minimum_header_size = 16 + header_struct.size
         if header_size < minimum_header_size:
             raise CoreLensError("ELF header size is smaller than the required header fields")
@@ -192,6 +331,9 @@ def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
         notes: list[NoteSummary] = []
         file_mappings: list[FileMapping] = []
         warnings: list[str] = []
+        threads: list[ThreadContext] = []
+        auxv: list[AuxvEntry] = []
+        process_info: ProcessInfo | None = None
         total_note_size = 0
 
         for index in range(program_count):
@@ -233,7 +375,8 @@ def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
                     )
                 note_data = _checked_read(stream, offset, file_bytes, file_size, f"PT_NOTE segment {index}")
                 for owner, note_type, descriptor in _read_notes(note_data, endian):
-                    notes.append(NoteSummary(owner, note_type, len(descriptor)))
+                    type_name = NOTE_TYPE_NAMES.get(note_type, f"0x{note_type:x}")
+                    notes.append(NoteSummary(owner, note_type, len(descriptor), type_name))
                     if len(notes) > MAX_NOTE_COUNT:
                         raise CoreLensError(f"core file contains more than {MAX_NOTE_COUNT} notes")
                     if note_type == NT_FILE:
@@ -242,6 +385,14 @@ def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
                             raise CoreLensError(
                                 f"core file contains more than {MAX_FILE_MAPPINGS} NT_FILE mappings"
                             )
+                    elif note_type == NT_PRPSINFO and process_info is None:
+                        process_info = _parse_prpsinfo(descriptor, word_size)
+                    elif note_type == NT_PRSTATUS:
+                        thread = _parse_prstatus(descriptor, word_size, endian, machine_id)
+                        if thread is not None:
+                            threads.append(thread)
+                    elif note_type == NT_AUXV and not auxv:
+                        auxv.extend(_parse_auxv(descriptor, word_size, endian))
 
         if not load_segments:
             warnings.append("no PT_LOAD segments were found")
@@ -261,4 +412,7 @@ def analyze_core(path: str | os.PathLike[str]) -> CoreReport:
             notes=tuple(notes),
             file_mappings=tuple(file_mappings),
             warnings=tuple(warnings),
+            process_info=process_info,
+            threads=tuple(threads),
+            auxv=tuple(auxv),
         )

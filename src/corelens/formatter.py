@@ -19,6 +19,23 @@ def render_text(report: CoreReport) -> str:
         f"  ELF notes          : {len(report.notes)}",
         f"  NT_FILE mappings   : {len(report.file_mappings)}",
     ]
+    if report.process_info:
+        lines.extend(["", "[Process info]"])
+        if report.process_info.fname:
+            lines.append(f"  Executable         : {report.process_info.fname}")
+        if report.process_info.psargs:
+            lines.append(f"  Command line       : {report.process_info.psargs}")
+    if report.threads:
+        lines.extend(["", "[Crash context / threads]"])
+        for index, thread in enumerate(report.threads):
+            lines.append(f"  Thread #{index}: pid={thread.pid} signal={thread.signal_name} ({thread.signal})")
+            if thread.registers:
+                reg_pairs = " ".join(f"{name}=0x{value:x}" for name, value in thread.registers.items())
+                lines.append(f"    {reg_pairs}")
+    if report.auxv:
+        lines.extend(["", "[Auxiliary vector]"])
+        for entry in report.auxv:
+            lines.append(f"  {entry.name:<18} 0x{entry.value:x}")
     if report.load_segments:
         lines.extend(["", "[PT_LOAD segments]"])
         lines.append("  #   Virtual address    Memory size   File size   Perms")
@@ -37,8 +54,9 @@ def render_text(report: CoreReport) -> str:
     if report.notes:
         lines.extend(["", "[ELF notes]"])
         for note in report.notes:
+            label = f"{note.type_name} (0x{note.note_type:x})" if note.type_name else f"0x{note.note_type:x}"
             lines.append(
-                f"  owner={note.owner or '(empty)'} type=0x{note.note_type:x}"
+                f"  owner={note.owner or '(empty)'} type={label}"
                 f" descriptor={note.descriptor_size} bytes"
             )
     if report.warnings:
@@ -67,6 +85,33 @@ def render_markdown(report: CoreReport) -> str:
         f"| ELF notes | {len(report.notes)} |",
         f"| NT_FILE mappings | {len(report.file_mappings)} |",
     ]
+    if report.process_info:
+        if report.process_info.fname:
+            lines.append(f"| Process | `{report.process_info.fname}` |")
+        if report.process_info.psargs:
+            args_safe = report.process_info.psargs.replace("|", "\\|").replace("`", "\\`")
+            lines.append(f"| Command line | `{args_safe}` |")
+    if report.threads:
+        lines.extend([
+            "",
+            "## Crash context",
+            "",
+            "| Thread | PID | Signal | Key registers |",
+            "| ---: | ---: | --- | --- |",
+        ])
+        for index, thread in enumerate(report.threads):
+            regs = ", ".join(f"`{k}=0x{v:x}`" for k, v in thread.registers.items()) or "-"
+            lines.append(f"| {index} | {thread.pid} | `{thread.signal_name}` ({thread.signal}) | {regs} |")
+    if report.auxv:
+        lines.extend([
+            "",
+            "## Auxiliary vector",
+            "",
+            "| Entry | Value |",
+            "| --- | ---: |",
+        ])
+        for entry in report.auxv:
+            lines.append(f"| `{entry.name}` | `0x{entry.value:x}` |")
     if report.load_segments:
         lines.extend([
             "",
@@ -97,8 +142,9 @@ def render_markdown(report: CoreReport) -> str:
     if report.notes:
         lines.extend(["", "## ELF notes", ""])
         for note in report.notes:
+            label = f"{note.type_name} (`0x{note.note_type:x}`)" if note.type_name else f"`0x{note.note_type:x}`"
             lines.append(
-                f"- `{note.owner or '(empty)'}`: type `0x{note.note_type:x}`, "
+                f"- `{note.owner or '(empty)'}`: type {label}, "
                 f"descriptor {note.descriptor_size} bytes"
             )
     if report.warnings:

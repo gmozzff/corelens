@@ -35,6 +35,34 @@ class NoteSummary:
     owner: str
     note_type: int
     descriptor_size: int
+    type_name: str = ""
+
+
+@dataclass(frozen=True)
+class AuxvEntry:
+    """One auxiliary vector entry decoded from ``NT_AUXV``."""
+
+    key: int
+    name: str
+    value: int
+
+
+@dataclass(frozen=True)
+class ThreadContext:
+    """Crash signal and register snapshot decoded from ``NT_PRSTATUS``."""
+
+    pid: int
+    signal: int
+    signal_name: str
+    registers: dict[str, int]
+
+
+@dataclass(frozen=True)
+class ProcessInfo:
+    """Process name and command line decoded from ``NT_PRPSINFO``."""
+
+    fname: str
+    psargs: str
 
 
 @dataclass(frozen=True)
@@ -52,6 +80,9 @@ class CoreReport:
     notes: tuple[NoteSummary, ...]
     file_mappings: tuple[FileMapping, ...]
     warnings: tuple[str, ...]
+    process_info: ProcessInfo | None = None
+    threads: tuple[ThreadContext, ...] = ()
+    auxv: tuple[AuxvEntry, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-compatible representation of this report."""

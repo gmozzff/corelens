@@ -69,6 +69,32 @@ class AnalyzeCoreTests(unittest.TestCase):
         with self.assertRaisesRegex(CoreLensError, "PT_LOAD segment 1 extends"):
             self.analyze_bytes(bytes(content))
 
+    def test_decodes_prpsinfo_prstatus_and_auxv_notes(self):
+        from helpers import make_auxv_descriptor, make_prpsinfo_descriptor, make_x86_64_prstatus_descriptor
+
+        notes = (
+            make_note(b"CORE", 3, make_prpsinfo_descriptor("vuln", "./vuln input.bin"))
+            + make_note(b"CORE", 1, make_x86_64_prstatus_descriptor(pid=1337, sig=11, rip=0x401234, rsp=0x7FFFFFFFE100))
+            + make_note(b"CORE", 6, make_auxv_descriptor(((6, 4096), (9, 0x401000), (7, 0x7F0000000000), (0, 0))))
+            + make_note(b"CORE", 0x46494C45, make_nt_file_descriptor())
+        )
+        report = self.analyze_bytes(make_elf64_core(note_data=notes))
+
+        self.assertIsNotNone(report.process_info)
+        assert report.process_info is not None
+        self.assertEqual(report.process_info.fname, "vuln")
+        self.assertEqual(report.process_info.psargs, "./vuln input.bin")
+        self.assertEqual(len(report.threads), 1)
+        self.assertEqual(report.threads[0].pid, 1337)
+        self.assertEqual(report.threads[0].signal_name, "SIGSEGV")
+        self.assertEqual(report.threads[0].registers["rip"], 0x401234)
+        self.assertEqual(report.threads[0].registers["rsp"], 0x7FFFFFFFE100)
+        self.assertEqual(report.threads[0].registers["rax"], 0xDEADBEEF)
+        auxv_map = {entry.name: entry.value for entry in report.auxv}
+        self.assertEqual(auxv_map["AT_PAGESZ"], 4096)
+        self.assertEqual(auxv_map["AT_ENTRY"], 0x401000)
+        self.assertEqual(auxv_map["AT_BASE"], 0x7F0000000000)
+
 
 if __name__ == "__main__":
     unittest.main()
