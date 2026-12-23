@@ -82,3 +82,30 @@ def make_elf32_be_core() -> bytes:
         0,
     )
     return ident + header
+
+
+def make_prpsinfo_descriptor(fname: str = "demo", psargs: str = "./demo --flag") -> bytes:
+    buf = bytearray(136)
+    fbytes = fname.encode("utf-8")[:15]
+    pbytes = psargs.encode("utf-8")[:79]
+    buf[40 : 40 + len(fbytes)] = fbytes
+    buf[56 : 56 + len(pbytes)] = pbytes
+    return bytes(buf)
+
+
+def make_x86_64_prstatus_descriptor(
+    pid: int = 4242, sig: int = 11, rip: int = 0x401234, rsp: int = 0x7FFFFFFFE000
+) -> bytes:
+    buf = bytearray(336)
+    struct.pack_into("<i", buf, 0, sig)
+    struct.pack_into("<H", buf, 12, sig)
+    struct.pack_into("<i", buf, 32, pid)
+    reg_base = 112
+    struct.pack_into("<Q", buf, reg_base + 16 * 8, rip)
+    struct.pack_into("<Q", buf, reg_base + 19 * 8, rsp)
+    struct.pack_into("<Q", buf, reg_base + 10 * 8, 0xDEADBEEF)
+    return bytes(buf)
+
+
+def make_auxv_descriptor(entries: tuple[tuple[int, int], ...] = ((6, 4096), (9, 0x401000), (0, 0))) -> bytes:
+    return b"".join(struct.pack("<QQ", k, v) for k, v in entries)
